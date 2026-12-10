@@ -24,6 +24,8 @@ Prefs are saved under `~/.local/state/omarchy/omnotify/prefs.json` and mirrored 
 bin/install-shell-mute
 ```
 
+Omnotify only writes prefs; the notifications plugin enforces them. **You can close the app** — mutes keep working. After installing the hook once, a shell restart (or `omarchy-shell shell reloadPlugins`) picks it up.
+
 When `omarchy-notification-mute` is on `PATH`, the app also drives that CLI.
 
 ## Shortcuts

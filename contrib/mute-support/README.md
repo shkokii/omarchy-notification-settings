@@ -13,4 +13,5 @@ bin/install-shell-mute
 
 That patches `NotificationLogic.js` / `Service.qml` in each cloned
 `omarchy.notifications` plugin under `~/.config/omarchy/plugins/`, then reloads
-the shell.
+the shell. Omnotify can stay closed; the shell reads the prefs file on each
+notification.

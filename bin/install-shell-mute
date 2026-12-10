@@ -90,31 +90,31 @@ function muteReason(appName, prefs, quiet, nowMs) {
 
 SERVICE_HELPER = r'''
   // --- omnotify mute support ---
-  property var mutePrefs: ({ apps: {} })
-  property var quietMutes: ({ muted: [], until: {} })
+  // Read prefs on every check so omnotify can stay closed and a plugin reload
+  // cannot leave an empty cache that lets muted apps toast.
   FileView {
     id: mutePrefsFile
     path: service.stateDir + "omnotify/prefs.json"
+    blockLoading: true
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: service.mutePrefs = NotificationLogic.parseMutePrefs(text())
-    onLoadFailed: service.mutePrefs = ({ apps: {} })
   }
   FileView {
     id: quietMutesFile
     path: service.popupStateDir + "quiet.json"
+    blockLoading: true
     watchChanges: true
     printErrors: false
     onFileChanged: reload()
-    onLoaded: service.quietMutes = NotificationLogic.parseQuietMutes(text())
-    onLoadFailed: service.quietMutes = ({ muted: [], until: {} })
   }
   function isAppMuted(notification) {
+    var prefs = NotificationLogic.parseMutePrefs(mutePrefsFile.text())
+    var quiet = NotificationLogic.parseQuietMutes(quietMutesFile.text())
     return !!NotificationLogic.muteReason(
       notification && notification.appName,
-      service.mutePrefs,
-      service.quietMutes,
+      prefs,
+      quiet,
       Date.now())
   }
   // --- end omnotify mute support ---
