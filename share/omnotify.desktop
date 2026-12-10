@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Notification Settings
+Name[da]=Notifikationsindstillinger
+Comment=Mute notifications per app, or silence everything
+Comment[da]=Slå notifikationer fra pr. app, eller slå alle fra
+Exec=omnotify
+Icon=omnotify
+Terminal=false
+Categories=Settings;Utility;
+Keywords=notifications;mute;dnd;omarchy;
+StartupWMClass=omnotify
