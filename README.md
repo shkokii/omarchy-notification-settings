@@ -2,6 +2,8 @@
 
 Per-app notification settings for [Omarchy](https://omarchy.org/).
 
+Checkout on this machine: `~/dev/omnotify` (GitHub: [shkokii/omarchy-notification-settings](https://github.com/shkokii/omarchy-notification-settings)).
+
 Lists installed apps (from `.desktop` launchers) plus anything in notification
 history, and lets you choose for each one:
 
