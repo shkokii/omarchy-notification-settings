@@ -16,7 +16,15 @@ Also toggles Omarchy’s global silence (Do Not Disturb) and opens notification 
 
 Omarchy today has global DND (`omarchy toggle notification silencing`) and an open core change for always-mute per app ([PR #18915](https://github.com/omacom/omarchy/pull/18915), [discussion #17100](https://github.com/omacom/omarchy/discussions/17100)). This app is the settings UI: it writes prefs that match that shape, and adds timed mutes.
 
-Until per-app mute lands in Omarchy itself, prefs are saved under `~/.local/state/omarchy/` and mirrored into `notifications/quiet.json` (`muted` / `muted_until`). When `omarchy-notification-mute` is on `PATH`, the app drives it for always and timed mutes.
+Prefs are saved under `~/.local/state/omarchy/omnotify/prefs.json` and mirrored into `notifications/quiet.json` (`muted` / `muted_until`).
+
+**Enforcement:** stock Omarchy does not mute per app yet ([PR #18915](https://github.com/omacom/omarchy/pull/18915)). If you use a cloned notifications plugin (Omarchy’s usual path), install the hook so mutes actually suppress toasts:
+
+```bash
+bin/install-shell-mute
+```
+
+When `omarchy-notification-mute` is on `PATH`, the app also drives that CLI.
 
 ## Shortcuts
 

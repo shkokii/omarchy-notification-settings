@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Install omnotify mute enforcement into cloned Omarchy notification plugins."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+MARKER = "// --- omnotify mute support ---"
+HOME = Path.home()
+PLUGINS = HOME / ".config/omarchy/plugins"
+ROOT = Path(__file__).resolve().parents[1]
+SNIPPET = ROOT / "contrib/mute-support/NotificationLogic-mute.js"
+
+LOGIC_SNIPPET = r'''
+// --- omnotify mute support ---
+function appKey(name) {
+  return String(name || "").trim().toLowerCase()
+}
+
+function parseMutePrefs(raw) {
+  var text = String(raw || "").trim()
+  if (!text) return { apps: {} }
+  try {
+    var parsed = JSON.parse(text)
+    var apps = (parsed && parsed.apps && typeof parsed.apps === "object") ? parsed.apps : {}
+    var out = {}
+    for (var key in apps) {
+      if (!Object.prototype.hasOwnProperty.call(apps, key)) continue
+      var entry = apps[key] || {}
+      out[appKey(key)] = {
+        mode: String(entry.mode || "on"),
+        until: Number(entry.until || 0)
+      }
+    }
+    return { apps: out }
+  } catch (e) {
+    return { apps: {} }
+  }
+}
+
+function parseQuietMutes(raw) {
+  var text = String(raw || "").trim()
+  if (!text) return { muted: [], until: {} }
+  try {
+    var parsed = JSON.parse(text)
+    var muted = []
+    var list = parsed && parsed.muted
+    if (Array.isArray(list)) {
+      for (var i = 0; i < list.length; i++) {
+        var name = appKey(list[i])
+        if (name) muted.push(name)
+      }
+    }
+    var until = {}
+    var untilObj = parsed && parsed.muted_until
+    if (untilObj && typeof untilObj === "object") {
+      for (var key in untilObj) {
+        if (!Object.prototype.hasOwnProperty.call(untilObj, key)) continue
+        var stamp = Number(untilObj[key] || 0)
+        if (stamp > 0) until[appKey(key)] = stamp
+      }
+    }
+    return { muted: muted, until: until }
+  } catch (e) {
+    return { muted: [], until: {} }
+  }
+}
+
+function muteReason(appName, prefs, quiet, nowMs) {
+  var key = appKey(appName)
+  if (!key) return ""
+  var now = Number(nowMs || Date.now())
+  var entry = prefs && prefs.apps ? prefs.apps[key] : null
+  if (entry) {
+    var mode = String(entry.mode || "")
+    if (mode === "always") return "muted"
+    if ((mode === "hour" || mode === "day" || mode === "until") && Number(entry.until) > now)
+      return "muted"
+  }
+  if (quiet && quiet.until && Number(quiet.until[key]) > now) return "muted"
+  if (quiet && quiet.muted && quiet.muted.indexOf(key) >= 0) return "muted"
+  return ""
+}
+// --- end omnotify mute support ---
+'''
+
+SERVICE_HELPER = r'''
+  // --- omnotify mute support ---
+  property var mutePrefs: ({ apps: {} })
+  property var quietMutes: ({ muted: [], until: {} })
+  FileView {
+    id: mutePrefsFile
+    path: service.stateDir + "omnotify/prefs.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: service.mutePrefs = NotificationLogic.parseMutePrefs(text())
+    onLoadFailed: service.mutePrefs = ({ apps: {} })
+  }
+  FileView {
+    id: quietMutesFile
+    path: service.popupStateDir + "quiet.json"
+    watchChanges: true
+    printErrors: false
+    onFileChanged: reload()
+    onLoaded: service.quietMutes = NotificationLogic.parseQuietMutes(text())
+    onLoadFailed: service.quietMutes = ({ muted: [], until: {} })
+  }
+  function isAppMuted(notification) {
+    return !!NotificationLogic.muteReason(
+      notification && notification.appName,
+      service.mutePrefs,
+      service.quietMutes,
+      Date.now())
+  }
+  // --- end omnotify mute support ---
+'''
+
+
+def plugin_dirs() -> list[Path]:
+    if not PLUGINS.is_dir():
+        return []
+    found = []
+    for path in sorted(PLUGINS.iterdir()):
+        if not path.is_dir():
+            continue
+        manifest = path / "manifest.json"
+        if not manifest.is_file():
+            continue
+        try:
+            data = json.loads(manifest.read_text())
+        except Exception:
+            continue
+        kinds = data.get("kinds") or []
+        cloned = (data.get("omarchy") or {}).get("clonedFrom")
+        if "service" in kinds and (
+            cloned == "omarchy.notifications"
+            or (path / "NotificationLogic.js").exists()
+            or data.get("id", "").endswith("notifications")
+        ):
+            found.append(path)
+    return found
+
+
+def patch_logic(path: Path) -> bool:
+    text = path.read_text()
+    if "function muteReason" in text:
+        print(f"  already has muteReason: {path}")
+        return False
+    # Insert after shouldBypassDnd when present; otherwise append.
+    anchor = "function shouldBypassDnd"
+    if anchor in text:
+        # Find end of shouldBypassDnd function (next blank line after closing brace is hard);
+        # append after the whole shouldBypassDnd function by finding the first \n}\n after it.
+        start = text.index(anchor)
+        brace = text.index("{", start)
+        depth = 0
+        i = brace
+        while i < len(text):
+            if text[i] == "{":
+                depth += 1
+            elif text[i] == "}":
+                depth -= 1
+                if depth == 0:
+                    i += 1
+                    break
+            i += 1
+        text = text[:i] + "\n" + LOGIC_SNIPPET + text[i:]
+    else:
+        text = text.rstrip() + "\n" + LOGIC_SNIPPET
+    path.write_text(text)
+    print(f"  patched {path}")
+    return True
+
+
+def patch_service(path: Path) -> bool:
+    text = path.read_text()
+    changed = False
+    if "function isAppMuted" not in text:
+        needle = "function setDoNotDisturb(value) {\n    persisted.doNotDisturb = !!value\n  }"
+        alt = "function setDoNotDisturb(value) {\n    persisted.doNotDisturb = !!value\n  }\n"
+        if needle in text:
+            text = text.replace(needle, needle + "\n" + SERVICE_HELPER, 1)
+            changed = True
+        elif "readonly property alias doNotDisturb" in text:
+            # Best-effort: insert before popupModel.
+            marker = "property alias popupModel"
+            if marker in text:
+                text = text.replace(marker, SERVICE_HELPER + "\n  " + marker, 1)
+                changed = True
+        if not changed:
+            print(f"  could not insert mute helpers into {path}", file=sys.stderr)
+            return False
+
+    if "service.isAppMuted(notification)" not in text:
+        old = (
+            "    if (service.doNotDisturb && !shouldBypassDnd(notification)) {"
+        )
+        new = (
+            "    var appMuted = service.isAppMuted(notification)\n"
+            "    if (appMuted || (service.doNotDisturb && !shouldBypassDnd(notification))) {"
+        )
+        if old in text:
+            text = text.replace(old, new, 1)
+            changed = True
+        else:
+            print(f"  could not wrap handleNotification DND check in {path}", file=sys.stderr)
+            return False
+
+    if "mutePrefsFile.reload()" not in text and "settingsFile.reload()" in text:
+        text = text.replace(
+            "settingsFile.reload()",
+            "settingsFile.reload()\n      mutePrefsFile.reload()\n      quietMutesFile.reload()",
+            1,
+        )
+        changed = True
+
+    if changed:
+        path.write_text(text)
+        print(f"  patched {path}")
+    else:
+        print(f"  already patched: {path}")
+    return changed
+
+
+def main() -> int:
+    dirs = plugin_dirs()
+    if not dirs:
+        print("No cloned notifications plugin found under ~/.config/omarchy/plugins/", file=sys.stderr)
+        print("Clone one with: omarchy plugin clone omarchy.notifications", file=sys.stderr)
+        return 1
+
+    any_change = False
+    for plugin in dirs:
+        print(plugin.name)
+        logic = plugin / "NotificationLogic.js"
+        service = plugin / "Service.qml"
+        if logic.is_file():
+            any_change = patch_logic(logic) or any_change
+        else:
+            print("  no NotificationLogic.js (new-style plugin); skip auto-patch", file=sys.stderr)
+            continue
+        if service.is_file():
+            any_change = patch_service(service) or any_change
+
+    subprocess.run(["omarchy-shell", "shell", "reloadPlugins"], check=False)
+    print("Reloaded shell plugins." if any_change or True else "")
+    print("Muted apps in omnotify should now stay silent.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

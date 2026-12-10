@@ -88,6 +88,7 @@ private:
     QString modeId(const Pref &pref) const;
     void setStatus(const QString &message);
     void detectMuteCli();
+    bool shellMuteSupported() const;
     bool runShell(const QStringList &args, QString *stdoutText = nullptr) const;
     static QStringList defaultApplicationRoots();
 

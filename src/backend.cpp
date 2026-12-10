@@ -417,8 +417,12 @@ void Backend::rebuildApps() {
 
     if (m_allApps.isEmpty())
         setStatus(tr("No apps found yet"));
-    else
+    else if (shellMuteSupported())
         setStatus(tr("%1 apps · %2 muted · filter to find one")
+                      .arg(m_allApps.size())
+                      .arg(mutedCount()));
+    else
+        setStatus(tr("%1 apps · %2 muted · run bin/install-shell-mute so mutes are enforced")
                       .arg(m_allApps.size())
                       .arg(mutedCount()));
 }
@@ -612,11 +616,30 @@ void Backend::detectMuteCli() {
     m_muteEnforced = !QStandardPaths::findExecutable(QStringLiteral("omarchy-notification-mute")).isEmpty();
     if (m_muteEnforced != was)
         emit muteEnforcedChanged();
-    if (m_muteEnforced) {
-        setStatus(tr("Per-app mute is available on this system"));
-    } else {
-        setStatus(tr("Prefs are saved; Omarchy core still needs per-app mute to enforce them"));
+    // Prefer a concrete count after rebuildApps(); this is only the boot note.
+    if (m_muteEnforced)
+        setStatus(tr("Per-app mute CLI is available on this system"));
+}
+
+bool Backend::shellMuteSupported() const {
+    if (m_muteEnforced)
+        return true;
+    // The user's cloned notifications plugin must include muteReason().
+    const QString plugins = QDir::homePath() + QStringLiteral("/.config/omarchy/plugins");
+    const QFileInfoList dirs = QDir(plugins).entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const QFileInfo &dir : dirs) {
+        const QString logic = dir.filePath() + QStringLiteral("/NotificationLogic.js");
+        QFile file(logic);
+        if (file.open(QIODevice::ReadOnly)
+            && file.readAll().contains("function muteReason"))
+            return true;
+        const QString delivery = dir.filePath() + QStringLiteral("/Delivery.js");
+        QFile deliveryFile(delivery);
+        if (deliveryFile.open(QIODevice::ReadOnly)
+            && deliveryFile.readAll().contains("mutedApps"))
+            return true;
     }
+    return false;
 }
 
 bool Backend::runShell(const QStringList &args, QString *stdoutText) const {
