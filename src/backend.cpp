@@ -12,6 +12,7 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 #include <QTimer>
 
@@ -38,13 +39,35 @@ bool writeAtomic(const QString &path, const QByteArray &bytes) {
 
 } // namespace
 
-Backend::Backend(const QString &stateRoot, QObject *parent)
+QStringList Backend::defaultApplicationRoots() {
+    QStringList roots;
+    // Same places the desktop looks for launchers: user first, then system,
+    // then Flatpak exports. Later duplicates lose to the earlier Name=.
+    const QStringList bases = QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation);
+    for (const QString &base : bases) {
+        if (!base.isEmpty() && QDir(base).exists())
+            roots << base;
+    }
+    const QString flatpak = QStringLiteral("/var/lib/flatpak/exports/share/applications");
+    if (QDir(flatpak).exists() && !roots.contains(flatpak))
+        roots << flatpak;
+    return roots;
+}
+
+Backend::Backend(const QString &stateRoot, const QStringList &applicationsRoots, QObject *parent)
     : QObject(parent)
     , m_stateRoot(stateRoot.isEmpty() ? defaultStateRoot() : stateRoot)
     , m_historyDir(m_stateRoot + QStringLiteral("/notifications/history"))
     , m_quietPath(m_stateRoot + QStringLiteral("/notifications/quiet.json"))
     , m_prefsPath(m_stateRoot + QStringLiteral("/omnotify/prefs.json"))
 {
+    // Real runs (both args empty) scan the desktop's application dirs. Tests
+    // pass a temp state root and either no app dirs, or an explicit list.
+    if (!applicationsRoots.isEmpty())
+        m_applicationRoots = applicationsRoots;
+    else if (stateRoot.isEmpty())
+        m_applicationRoots = defaultApplicationRoots();
+
     m_watcher = new QFileSystemWatcher(this);
     connect(m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { refresh(); });
     connect(m_watcher, &QFileSystemWatcher::fileChanged, this, [this](const QString &path) {
@@ -106,15 +129,77 @@ void Backend::refresh() {
     loadPrefs();
     loadQuiet();
     expireTimedMutes();
+    watchSources();
+    rebuildApps();
+}
 
-    if (QDir(m_historyDir).exists()) {
-        if (!m_watcher->directories().contains(m_historyDir))
-            m_watcher->addPath(m_historyDir);
-    }
+void Backend::watchSources() {
+    if (QDir(m_historyDir).exists() && !m_watcher->directories().contains(m_historyDir))
+        m_watcher->addPath(m_historyDir);
     if (QFile::exists(m_quietPath) && !m_watcher->files().contains(m_quietPath))
         m_watcher->addPath(m_quietPath);
+    for (const QString &root : m_applicationRoots) {
+        if (QDir(root).exists() && !m_watcher->directories().contains(root))
+            m_watcher->addPath(root);
+    }
+}
 
-    rebuildApps();
+QList<Backend::InstalledApp> Backend::scanInstalledApps() const {
+    QList<InstalledApp> apps;
+    QSet<QString> seenKeys;
+    for (const QString &root : m_applicationRoots) {
+        const QFileInfoList files = QDir(root).entryInfoList({QStringLiteral("*.desktop")}, QDir::Files);
+        for (const QFileInfo &info : files) {
+            QFile file(info.filePath());
+            if (!file.open(QIODevice::ReadOnly))
+                continue;
+            const QString text = QString::fromUtf8(file.readAll());
+            if (!text.contains(QLatin1String("[Desktop Entry]")))
+                continue;
+
+            QString name;
+            QString icon;
+            QString type = QStringLiteral("Application");
+            bool noDisplay = false;
+            bool hidden = false;
+            for (QString line : text.split('\n')) {
+                line = line.trimmed();
+                if (line.startsWith(QLatin1Char('#')) || line.isEmpty())
+                    continue;
+                if (line.startsWith(QLatin1Char('[')) && line != QLatin1String("[Desktop Entry]"))
+                    break;
+                const int eq = line.indexOf('=');
+                if (eq <= 0)
+                    continue;
+                const QString key = line.left(eq);
+                const QString value = line.mid(eq + 1);
+                if (key == QLatin1String("Name") && name.isEmpty())
+                    name = value.trimmed();
+                else if (key == QLatin1String("Icon") && icon.isEmpty())
+                    icon = value.trimmed();
+                else if (key == QLatin1String("Type"))
+                    type = value.trimmed();
+                else if (key == QLatin1String("NoDisplay"))
+                    noDisplay = value.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0;
+                else if (key == QLatin1String("Hidden"))
+                    hidden = value.compare(QLatin1String("true"), Qt::CaseInsensitive) == 0;
+            }
+            if (noDisplay || hidden || type != QLatin1String("Application") || name.isEmpty())
+                continue;
+
+            const QString key = appKey(name);
+            if (seenKeys.contains(key))
+                continue;
+            seenKeys.insert(key);
+
+            InstalledApp app;
+            app.name = name;
+            app.icon = icon;
+            app.desktopId = info.completeBaseName();
+            apps.append(app);
+        }
+    }
+    return apps;
 }
 
 void Backend::setMode(const QString &app, const QString &mode) {
@@ -216,8 +301,18 @@ void Backend::rebuildApps() {
         QString icon;
         int count = 0;
         qint64 lastSeen = 0;
+        bool installed = false;
     };
     QHash<QString, Row> byKey;
+
+    for (const InstalledApp &installed : scanInstalledApps()) {
+        const QString key = appKey(installed.name);
+        Row &row = byKey[key];
+        row.name = installed.name;
+        row.icon = installed.icon;
+        row.installed = true;
+    }
+
     QDir dir(m_historyDir);
     const QFileInfoList files = dir.entryInfoList({QStringLiteral("*.json")}, QDir::Files);
     for (const QFileInfo &info : files) {
@@ -254,9 +349,17 @@ void Backend::rebuildApps() {
     }
 
     QList<Row> rows = byKey.values();
-    std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
-        if (a.lastSeen != b.lastSeen)
+    std::sort(rows.begin(), rows.end(), [this](const Row &a, const Row &b) {
+        const bool aMuted = modeId(prefFor(appKey(a.name))) != QLatin1String("on");
+        const bool bMuted = modeId(prefFor(appKey(b.name))) != QLatin1String("on");
+        const bool aRecent = a.lastSeen > 0;
+        const bool bRecent = b.lastSeen > 0;
+        if (aRecent != bRecent)
+            return aRecent;
+        if (aRecent && bRecent && a.lastSeen != b.lastSeen)
             return a.lastSeen > b.lastSeen;
+        if (aMuted != bMuted)
+            return aMuted;
         return a.name.localeAwareCompare(b.name) < 0;
     });
 
@@ -272,6 +375,7 @@ void Backend::rebuildApps() {
         map.insert(QStringLiteral("modeLabel"), modeLabel(pref));
         map.insert(QStringLiteral("until"), pref.untilMs);
         map.insert(QStringLiteral("muted"), modeId(pref) != QLatin1String("on"));
+        map.insert(QStringLiteral("installed"), row.installed);
         m_allApps.append(map);
     }
 
@@ -310,6 +414,13 @@ void Backend::rebuildApps() {
         emit selectedIndexChanged();
     }
     emit selectedAppChanged();
+
+    if (m_allApps.isEmpty())
+        setStatus(tr("No apps found yet"));
+    else
+        setStatus(tr("%1 apps · %2 muted · filter to find one")
+                      .arg(m_allApps.size())
+                      .arg(mutedCount()));
 }
 
 void Backend::loadPrefs() {

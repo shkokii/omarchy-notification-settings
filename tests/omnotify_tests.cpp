@@ -396,6 +396,25 @@ private slots:
         QCOMPARE(backend.mutedCount(), 0);
     }
 
+    void backendIncludesInstalledDesktopApps() {
+        QTemporaryDir dir;
+        const QString apps = dir.path() + "/applications";
+        QVERIFY(QDir().mkpath(apps));
+        QVERIFY(QDir().mkpath(dir.path() + "/notifications/history"));
+        QVERIFY(write(apps + "/zebra.desktop",
+                      "[Desktop Entry]\nType=Application\nName=Zebra Mail\nIcon=zebra\n"));
+        QVERIFY(write(apps + "/hidden.desktop",
+                      "[Desktop Entry]\nType=Application\nName=Secret\nNoDisplay=true\n"));
+        QVERIFY(write(dir.path() + "/notifications/history/1.json",
+                      R"({"app":"Grok Bot","summary":"Hi","timestamp":50})"));
+
+        Backend backend(dir.path(), {apps});
+        QCOMPARE(backend.apps().size(), 2);
+        QCOMPARE(backend.apps().at(0).toMap().value("name").toString(), QString("Grok Bot"));
+        QCOMPARE(backend.apps().at(1).toMap().value("name").toString(), QString("Zebra Mail"));
+        QCOMPARE(backend.apps().at(1).toMap().value("installed").toBool(), true);
+    }
+
     void backendTimesOutADayMute() {
         QTemporaryDir dir;
         QVERIFY(QDir().mkpath(dir.path() + "/notifications/history"));

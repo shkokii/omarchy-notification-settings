@@ -220,7 +220,7 @@ ApplicationWindow {
                             anchors.centerIn: parent
                             visible: list.count === 0
                             objectName: "emptyLabel"
-                            text: qsTr("No apps have sent notifications yet")
+                            text: qsTr("No apps found")
                             wrapMode: Text.Wrap
                             horizontalAlignment: Text.AlignHCenter
                             width: parent.width - 48

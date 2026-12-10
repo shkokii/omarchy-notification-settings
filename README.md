@@ -2,7 +2,8 @@
 
 Per-app notification settings for [Omarchy](https://omarchy.org/).
 
-Lists apps that have sent notifications, and lets you choose for each one:
+Lists installed apps (from `.desktop` launchers) plus anything in notification
+history, and lets you choose for each one:
 
 - Notifications on
 - Mute for 1 hour

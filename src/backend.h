@@ -26,7 +26,10 @@ class Backend : public QObject {
 
 public:
     // Paths default to XDG state under omarchy/. Tests pass a temp root.
-    explicit Backend(const QString &stateRoot = QString(), QObject *parent = nullptr);
+    // applicationsRoots overrides the usual share/applications directories.
+    explicit Backend(const QString &stateRoot = QString(),
+                     const QStringList &applicationsRoots = {},
+                     QObject *parent = nullptr);
     ~Backend() override;
 
     QVariantList apps() const { return m_apps; }
@@ -64,12 +67,20 @@ private:
         qint64 untilMs = 0;
     };
 
+    struct InstalledApp {
+        QString name;
+        QString icon;
+        QString desktopId;
+    };
+
     void rebuildApps();
     void loadPrefs();
     void savePrefs() const;
     void loadQuiet();
     void saveQuiet() const;
     void expireTimedMutes();
+    void watchSources();
+    QList<InstalledApp> scanInstalledApps() const;
     Pref prefFor(const QString &key) const;
     void setPref(const QString &key, const Pref &pref);
     static QString appKey(const QString &name);
@@ -78,11 +89,13 @@ private:
     void setStatus(const QString &message);
     void detectMuteCli();
     bool runShell(const QStringList &args, QString *stdoutText = nullptr) const;
+    static QStringList defaultApplicationRoots();
 
     QString m_stateRoot;
     QString m_historyDir;
     QString m_quietPath;
     QString m_prefsPath;
+    QStringList m_applicationRoots;
     QVariantList m_apps;
     QVariantList m_allApps;
     QHash<QString, Pref> m_prefs;
