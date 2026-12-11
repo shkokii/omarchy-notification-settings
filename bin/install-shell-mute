@@ -70,6 +70,9 @@ function parseQuietMutes(raw) {
   }
 }
 
+// omnotify mirrors timed mutes into muted[] AND muted_until. After expiry the
+// until stamp goes stale, but muted[] is only rewritten when omnotify runs —
+// so a past muted_until must win over stale muted[] membership.
 function muteReason(appName, prefs, quiet, nowMs) {
   var key = appKey(appName)
   if (!key) return ""
@@ -81,7 +84,9 @@ function muteReason(appName, prefs, quiet, nowMs) {
     if ((mode === "hour" || mode === "day" || mode === "until") && Number(entry.until) > now)
       return "muted"
   }
-  if (quiet && quiet.until && Number(quiet.until[key]) > now) return "muted"
+  var untilStamp = quiet && quiet.until ? Number(quiet.until[key] || 0) : 0
+  if (untilStamp > now) return "muted"
+  if (untilStamp > 0) return ""
   if (quiet && quiet.muted && quiet.muted.indexOf(key) >= 0) return "muted"
   return ""
 }
